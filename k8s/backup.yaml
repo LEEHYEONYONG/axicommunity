@@ -1,6 +1,7 @@
-# axicommunity 매일 백업 → Cloudflare R2  (hyeonyong-backup/axicommunity/)
-#   axicommunity-<UTC시각>.sql.gz   : MariaDB community DB (--single-transaction 으로 일관된 덤프)
-#   media-<UTC시각>.tar.gz          : 업로드 파일 (media PVC)
+# axicommunity 매일 백업 → Cloudflare R2  (hyeonyong-backup/axicommunity/axicommunity-<UTC시각>.tar)
+#   한 번의 백업 = 객체 하나 (R2 올리기는 객체 단위로 원자적 → 반쪽 백업이 남지 않는다). 안에:
+#     community.sql.gz : MariaDB community DB (--single-transaction 으로 일관된 덤프)
+#     media.tar.gz     : 업로드 파일 (media PVC)
 #   보관 기간: R2 버킷의 수명 주기 규칙(30일)이 지운다 — 이 Job 은 올리기만 한다.
 #   MariaDB 접근: NetworkPolicy mariadb-only-from-web 이 app=axi-backup 파드도 허용한다.
 #
@@ -9,10 +10,10 @@
 #
 # 지금 한 번 돌려 보기:  kubectl -n axicommunity create job --from=cronjob/axi-backup backup-now
 #
-# 되살리기 (서버에서):
-#   DB:    gunzip -c axicommunity-....sql.gz | kubectl -n axicommunity exec -i mariadb-0 -- \
+# 되살리기 (서버에서): tar -xf axicommunity-....tar → community.sql.gz, media.tar.gz
+#   DB:    gunzip -c community.sql.gz | kubectl -n axicommunity exec -i mariadb-0 -- \
 #            sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" community'
-#   media: 임시 파드에 media PVC 를 붙여 tar -xzf media-....tar.gz -C /app/media
+#   media: 임시 파드에 media PVC 를 붙여 tar -xzf media.tar.gz -C /app/media
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -56,17 +57,20 @@ spec:
                     sleep 2
                   done
                   mariadb-dump -h mariadb -u axi --single-transaction --quick --no-tablespaces \
-                    --default-character-set=utf8mb4 community | gzip > /out/axicommunity-$TS.sql.gz
+                    --default-character-set=utf8mb4 community | gzip > /work/community.sql.gz
                   # 덤프가 끝까지 쓰였는지 (mariadb-dump 는 정상 종료 시 마지막 줄에 "Dump completed" 를 쓴다)
-                  gunzip -c /out/axicommunity-$TS.sql.gz | tail -1 | grep -q "Dump completed" \
+                  gunzip -c /work/community.sql.gz | tail -1 | grep -q "Dump completed" \
                     || { echo "덤프가 불완전함"; exit 1; }
-                  tar -C /media -czf /out/media-$TS.tar.gz .
+                  tar -C /media -czf /work/media.tar.gz .
+                  # DB 와 media 를 한 파일로 → 업로드 단계에는 이 파일 하나만 보인다 (객체 하나 = 원자적)
+                  tar -C /work -cf /out/axicommunity-$TS.tar community.sql.gz media.tar.gz
                   ls -l /out
               env:
                 - name: MYSQL_PWD
                   valueFrom: { secretKeyRef: { name: axi-db, key: password } }
               volumeMounts:
                 - { name: media, mountPath: /media, readOnly: true }
+                - { name: work, mountPath: /work }
                 - { name: out, mountPath: /out }
               resources:
                 requests: { cpu: 10m, memory: 32Mi }
@@ -100,5 +104,6 @@ spec:
           volumes:
             - name: media
               persistentVolumeClaim: { claimName: media }
+            - { name: work, emptyDir: {} }
             - { name: out, emptyDir: {} }
             - { name: tmp, emptyDir: {} }
