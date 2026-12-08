@@ -31,11 +31,17 @@ SECRET_KEY = os.getenv('SECRET_KEY')
 # 'false' / 'FALSE' 처럼 적어도 되게 대소문자와 앞뒤 공백은 무시합니다.
 DEBUG = os.getenv('DEBUG', 'True').strip().lower() == 'true'
 
-ALLOWED_HOSTS = ['.taila66801.ts.net', 'localhost', '127.0.0.1']
+def _csv_env(name, default):
+    """쉼표로 구분한 환경변수를 목록으로. 없으면 기본값(지금까지 쓰던 Tailscale 주소)."""
+    return [v.strip() for v in os.getenv(name, default).split(',') if v.strip()]
+
+
+# 접속을 허용할 주소. 서버(k8s)에서는 ALLOWED_HOSTS=community.hyeonyong.com 처럼 환경변수로 준다.
+ALLOWED_HOSTS = _csv_env('ALLOWED_HOSTS', '.taila66801.ts.net,localhost,127.0.0.1')
 
 # 터널 주소에서 들어온 폼 제출을 신뢰하겠다는 뜻입니다.
 # 이게 없으면 로그인·글쓰기가 전부 403 으로 막힙니다. https:// 를 꼭 붙이세요.
-CSRF_TRUSTED_ORIGINS = ['https://*.taila66801.ts.net']
+CSRF_TRUSTED_ORIGINS = _csv_env('CSRF_TRUSTED_ORIGINS', 'https://*.taila66801.ts.net')
 
 # 바깥 https 는 터널이 처리하고 Django 에는 http 로 들어옵니다. 그 사실을 알려줍니다.
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
