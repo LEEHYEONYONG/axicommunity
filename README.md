@@ -13,6 +13,16 @@
 | 기술 | Python 3.14 · Django 6.0 · MariaDB · WhiteNoise · Tailscale Funnel |
 | 규모 | 테이블 13개 · 커밋 177개 |
 
+## 데모
+
+**https://community.hyeonyong.com**
+
+| 데모 아이디 | 유형 |
+|---|---|
+| `mentee_kim` | 수강생 |
+
+비밀번호는 요청하시면 알려 드립니다. 샘플 데이터(`sql/seed.sql`)로 운영하며, 데모 계정 외의 샘플 계정은 로그인할 수 없게 막아 두었습니다.
+
 ## 왜 만들었나
 
 국비 과정 수강생이 실제로 겪는 문제 세 가지에서 출발했습니다.
@@ -113,6 +123,24 @@ DB가 학원 내부망에 있어서, 클라우드로 옮기려면 DB부터 통�
 | `DEBUG=False`로 바꾸자 CSS가 전부 사라짐 | Django는 운영 모드에서 정적 파일을 직접 제공하지 않음 → WhiteNoise 도입 |
 | 터널 주소에서 로그인·글쓰기가 403 | 터널 도메인이 CSRF 신뢰 대상이 아님 → `CSRF_TRUSTED_ORIGINS` 등록 |
 | 보안 쿠키를 켜자 로컬 확인이 막힘 | `DEBUG`와 분리한 `SECURE` 스위치를 따로 둠 |
+
+### 발표 이후: 클라우드(k3s)로 이전
+
+노트북을 켜 두지 않아도 되도록 AWS Lightsail(시드니)의 k3s 클러스터로 옮겼습니다.
+
+```
+인터넷 → Cloudflare Tunnel → Traefik Ingress → web(gunicorn) → MariaDB(StatefulSet)
+```
+
+- 서버 방화벽은 모두 닫고, 들어오는 길은 Cloudflare Tunnel 하나뿐입니다. `/admin`은 Cloudflare Access(이메일 인증)로 한 겹 더 막았습니다.
+- DB는 NetworkPolicy로 이 앱의 web 파드만 접근할 수 있습니다.
+- 매니페스트: `k8s/axicommunity.yaml`, 이미지: `Dockerfile` (빌드 단계에서만 `mysqlclient` 컴파일, 실행은 비root·읽기 전용)
+
+| 증상 | 원인과 해결 |
+|---|---|
+| `SECURE=True`로 켜면 https 요청이 계속 https로 리다이렉트될 위험 | Traefik이 터널이 보낸 `X-Forwarded-Proto: https`를 `http`로 덮어씀 → Traefik이 터널(cloudflared)의 전달 헤더를 믿게 하고, Traefik에는 cloudflared만 접근하도록 NetworkPolicy로 제한 |
+| 상태 검사(probe)는 파드 IP로 들어와 `ALLOWED_HOSTS`·https 리다이렉트에 걸림 | probe에 실제 도메인(`Host`)과 `X-Forwarded-Proto: https` 헤더를 붙여 사용자와 같은 조건으로 검사 |
+| gunicorn 로그에 `Read-only file system` | 읽기 전용 컨테이너에서 홈 폴더에 쓰려 함 → `HOME=/tmp`(emptyDir) |
 
 ## 로컬에서 실행하기
 
