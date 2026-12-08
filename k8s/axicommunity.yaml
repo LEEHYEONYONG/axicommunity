@@ -96,7 +96,9 @@ spec:
   podSelector: { matchLabels: { app: mariadb } }
   policyTypes: [Ingress]
   ingress:
-    - from: [{ podSelector: { matchLabels: { app: web } } }]
+    - from:
+        - podSelector: { matchLabels: { app: web } }
+        - podSelector: { matchLabels: { app: axi-backup } }   # k8s/backup.yaml (매일 덤프)
       ports: [{ port: 3306 }]
 ---
 # ---------------- Django (web) ----------------

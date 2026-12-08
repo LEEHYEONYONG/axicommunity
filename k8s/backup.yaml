@@ -1,0 +1,104 @@
+# axicommunity 매일 백업 → Cloudflare R2  (hyeonyong-backup/axicommunity/)
+#   axicommunity-<UTC시각>.sql.gz   : MariaDB community DB (--single-transaction 으로 일관된 덤프)
+#   media-<UTC시각>.tar.gz          : 업로드 파일 (media PVC)
+#   보관 기간: R2 버킷의 수명 주기 규칙(30일)이 지운다 — 이 Job 은 올리기만 한다.
+#   MariaDB 접근: NetworkPolicy mariadb-only-from-web 이 app=axi-backup 파드도 허용한다.
+#
+# 필요한 Secret (git 에 넣지 않음, 서버에서 만든다): r2-backup — CodeQuest k8s/backup.yaml 과 같은 키
+#   RCLONE_CONFIG_R2_ACCESS_KEY_ID, RCLONE_CONFIG_R2_SECRET_ACCESS_KEY, RCLONE_CONFIG_R2_ENDPOINT
+#
+# 지금 한 번 돌려 보기:  kubectl -n axicommunity create job --from=cronjob/axi-backup backup-now
+#
+# 되살리기 (서버에서):
+#   DB:    gunzip -c axicommunity-....sql.gz | kubectl -n axicommunity exec -i mariadb-0 -- \
+#            sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" community'
+#   media: 임시 파드에 media PVC 를 붙여 tar -xzf media-....tar.gz -C /app/media
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: axi-backup
+  namespace: axicommunity
+spec:
+  schedule: "40 17 * * *"            # UTC 17:40 = 한국 02:40 (CodeQuest 백업 10분 뒤)
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels: { app: axi-backup }
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile: { type: RuntimeDefault }
+          initContainers:
+            - name: dump
+              image: mariadb:11.8
+              command:
+                - bash
+                - -c
+                - |
+                  set -euo pipefail
+                  TS=$(date -u +%Y%m%d-%H%M%S)
+                  # k3s 의 NetworkPolicy(kube-router)는 새 파드 IP 를 허용하기까지 몇 초 걸린다 → 열릴 때까지 기다림
+                  for i in $(seq 1 45); do
+                    (exec 3<>/dev/tcp/mariadb/3306) 2>/dev/null && break
+                    [ "$i" = 45 ] && { echo "MariaDB 에 접속 못 함 (90초)"; exit 1; }
+                    sleep 2
+                  done
+                  mariadb-dump -h mariadb -u axi --single-transaction --quick --no-tablespaces \
+                    --default-character-set=utf8mb4 community | gzip > /out/axicommunity-$TS.sql.gz
+                  # 덤프가 끝까지 쓰였는지 (mariadb-dump 는 정상 종료 시 마지막 줄에 "Dump completed" 를 쓴다)
+                  gunzip -c /out/axicommunity-$TS.sql.gz | tail -1 | grep -q "Dump completed" \
+                    || { echo "덤프가 불완전함"; exit 1; }
+                  tar -C /media -czf /out/media-$TS.tar.gz .
+                  ls -l /out
+              env:
+                - name: MYSQL_PWD
+                  valueFrom: { secretKeyRef: { name: axi-db, key: password } }
+              volumeMounts:
+                - { name: media, mountPath: /media, readOnly: true }
+                - { name: out, mountPath: /out }
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { memory: 256Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+          containers:
+            - name: upload
+              image: rclone/rclone:1.73
+              command: ["sh", "-c", "rclone copy /out r2:hyeonyong-backup/axicommunity/ -v"]
+              env:
+                - { name: RCLONE_CONFIG_R2_TYPE, value: s3 }
+                - { name: RCLONE_CONFIG_R2_PROVIDER, value: Cloudflare }
+                - { name: RCLONE_S3_NO_CHECK_BUCKET, value: "true" }
+                - { name: RCLONE_CONFIG, value: /tmp/rclone.conf }
+                - { name: HOME, value: /tmp }
+              envFrom:
+                - secretRef: { name: r2-backup }
+              volumeMounts:
+                - { name: out, mountPath: /out, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { memory: 256Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+          volumes:
+            - name: media
+              persistentVolumeClaim: { claimName: media }
+            - { name: out, emptyDir: {} }
+            - { name: tmp, emptyDir: {} }
